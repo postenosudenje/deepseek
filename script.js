@@ -554,8 +554,6 @@ function prikaziModalKlub(klub) {
     .map(([ime, d]) => ({ ime, ...d, ukupno: d.zuti+d.crveni+d.penal+d.vp+d.vpo }))
     .sort((a, b) => b.ukupno - a.ukupno || a.ime.localeCompare(b.ime, "hr"));
 
-  const razlika = penalZa - penalProtiv;
-
   let html = `
     <div class="modal-section">
       <div class="stats-grid">
@@ -566,7 +564,6 @@ function prikaziModalKlub(klub) {
         <div class="stat-item"><div class="label">${IKONA_VAR_PONISTEN} VAR poništeni</div><div class="value var">${vpo}</div><div class="per-match">${(vpo/(brojUtakmica||1)).toFixed(2)} po utakmici</div></div>
         <div class="stat-item"><div class="label"><i class="fas fa-futbol" style="color:var(--blue);"></i> Penali ZA</div><div class="value penalty">${penalZa}</div><div class="per-match">${(penalZa/(brojUtakmica||1)).toFixed(2)} po utakmici</div></div>
         <div class="stat-item"><div class="label"><i class="fas fa-futbol" style="color:var(--red-soft);"></i> Penali PROTIV</div><div class="value red">${penalProtiv}</div><div class="per-match">${(penalProtiv/(brojUtakmica||1)).toFixed(2)} po utakmici</div></div>
-        <div class="stat-item"><div class="label"><i class="fas fa-scale-balanced" style="color:${razlika >= 0 ? 'var(--green)' : 'var(--red-soft)'};"></i> Razlika</div><div class="value ${razlika >= 0 ? 'var' : 'red'}">${razlika >= 0 ? '+' : ''}${razlika}</div><div class="per-match">ZA − PROTIV</div></div>
       </div>
     </div>
     <p class="table-info" style="margin-top:0;">
@@ -1511,8 +1508,6 @@ function renderKlubTablicu() {
       <td style="color:var(--yellow); font-weight:700;">${d.zuti}</td>
       <td style="color:var(--red-soft); font-weight:700;">${d.crveni}</td>
       <td style="color:var(--blue); font-weight:600;">${d.penal}</td>
-      <td style="color:var(--blue); font-weight:600;">${d.penalZa}</td>
-      <td style="color:var(--red-soft); font-weight:600;">${d.penalProtiv}</td>
       <td style="color:var(--green); font-weight:600;">${d.vp}</td>
       <td style="color:var(--text-muted); font-weight:600;">${d.vpo}</td>
     `;
@@ -1599,7 +1594,6 @@ function napraviUsporedbaHTML(a, b, tip, sezonaA, sezonaB) {
   const extraRedovi = tip === 'klub' ? `
     <tr><td class="usporedba-kategorija">Penali ZA</td><td class="${klasa(A.pz, B.pz)}">${A.pz}</td><td class="${klasa(B.pz, A.pz)}">${B.pz}</td></tr>
     <tr><td class="usporedba-kategorija">Penali PROTIV</td><td class="${klasa(A.pp, B.pp)}">${A.pp}</td><td class="${klasa(B.pp, A.pp)}">${B.pp}</td></tr>
-    <tr><td class="usporedba-kategorija">Razlika penala</td><td class="${klasa(A.pz-A.pp, B.pz-B.pp)}">${A.pz-A.pp >= 0 ? '+' : ''}${A.pz-A.pp}</td><td class="${klasa(B.pz-B.pp, A.pz-A.pp)}">${B.pz-B.pp >= 0 ? '+' : ''}${B.pz-B.pp}</td></tr>
   ` : '';
   return `
     <table class="usporedba-tablica">

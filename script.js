@@ -123,8 +123,7 @@ function updateSEOForSection(section) {
     pregled: 'Pošteno suđenje | Analiza sudaca, klubova i utakmica HNL-a',
     statistika: 'Statistika sudaca i klubova | Pošteno suđenje – HNL analiza',
     utakmice: 'Utakmice po kolima | Pošteno suđenje – HNL analiza',
-    usporedba: 'Usporedba sudaca i klubova | Pošteno suđenje – HNL',
-    novosti: 'Novosti | Pošteno suđenje – HNL analiza'
+    usporedba: 'Usporedba sudaca i klubova | Pošteno suđenje – HNL'
   };
   document.title = titles[section] || titles.pregled;
 }
@@ -207,18 +206,12 @@ function ocistiURL() {
   history.replaceState({}, '', novaUrl);
 }
 
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
-}
-
 // ============================================================
 // PROVJERA URL-a — ?section=, ?sudac=, ?klub=
 // ============================================================
 function provjeriURL() {
   const params = new URLSearchParams(window.location.search);
-  const dozvoljeneSekcije = ['pregled', 'statistika', 'utakmice', 'usporedba', 'novosti'];
+  const dozvoljeneSekcije = ['pregled', 'statistika', 'utakmice', 'usporedba'];
 
   const sekcijaParam = params.get('section');
   if (sekcijaParam && dozvoljeneSekcije.includes(sekcijaParam)) {
@@ -238,9 +231,6 @@ function provjeriURL() {
     if (sekcijaParam === 'utakmice' && !kolaRenderirana) {
       popuniKola();
       kolaRenderirana = true;
-    }
-    if (sekcijaParam === 'novosti') {
-      ucitajRedditPostove();
     }
   } else {
     document.querySelectorAll("#mainMenu .menu-item[data-section]").forEach(m => m.classList.remove("active"));
@@ -740,89 +730,6 @@ function prikaziModalSudac(ime) {
 }
 
 // ============================================================
-// REDDIT FEED
-// ============================================================
-const REDDIT_SUB = 'PostenoSudenjeHNL';
-const REDDIT_RSS = `https://www.reddit.com/r/${REDDIT_SUB}/.rss`;
-const REDDIT_PROXY = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(REDDIT_RSS)}&count=15`;
-const REDDIT_CACHE_KEY = 'posteno_sudenje_reddit_cache_v1';
-const REDDIT_CACHE_TTL = 10 * 60 * 1000; // 10 min
-
-async function ucitajRedditPostove(forceRefresh = false) {
-  const el = document.getElementById('redditFeed');
-  if (!el) return;
-  if (el.dataset.loaded === '1' && !forceRefresh) return;
-
-  // Provjeri cache
-  if (!forceRefresh) {
-    try {
-      const raw = localStorage.getItem(REDDIT_CACHE_KEY);
-      if (raw) {
-        const cached = JSON.parse(raw);
-        if (cached && cached.ts && (Date.now() - cached.ts) < REDDIT_CACHE_TTL && Array.isArray(cached.items)) {
-          renderRedditPostove(el, cached.items);
-          el.dataset.loaded = '1';
-          return;
-        }
-      }
-    } catch (e) { /* ignore */ }
-  }
-
-  el.innerHTML = `<div class="reddit-loading"><i class="fas fa-spinner fa-spin"></i> Učitavanje objava…</div>`;
-  el.dataset.loaded = '';
-
-  try {
-    const r = await fetch(REDDIT_PROXY, { cache: 'no-store' });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const data = await r.json();
-    if (data.status !== 'ok' || !Array.isArray(data.items)) throw new Error('Neispravan format');
-    const items = data.items.slice(0, 15);
-    try {
-      localStorage.setItem(REDDIT_CACHE_KEY, JSON.stringify({ ts: Date.now(), items }));
-    } catch (e) { /* ignore */ }
-    renderRedditPostove(el, items);
-    el.dataset.loaded = '1';
-  } catch (e) {
-    el.innerHTML = `
-      <div class="reddit-error">
-        <i class="fas fa-triangle-exclamation"></i>
-        Nije moguće učitati objave automatski.
-        <a href="https://www.reddit.com/r/${REDDIT_SUB}/" target="_blank" rel="noopener noreferrer">
-          Otvori r/${REDDIT_SUB} na Redditu →
-        </a>
-      </div>`;
-  }
-}
-
-function renderRedditPostove(el, items) {
-  if (!items || items.length === 0) {
-    el.innerHTML = `<div class="reddit-empty">Još nema objava. <a href="https://www.reddit.com/r/${REDDIT_SUB}/" target="_blank" rel="noopener noreferrer">Otvori na Redditu →</a></div>`;
-    return;
-  }
-  el.innerHTML = items.map(p => {
-    const naslov = p.title || '(bez naslova)';
-    const link = p.link || `https://www.reddit.com/r/${REDDIT_SUB}/`;
-    const autor = p.author || 'anonimno';
-    let datum = '';
-    if (p.pubDate) {
-      try {
-        datum = new Date(p.pubDate).toLocaleDateString('hr-HR', { day:'2-digit', month:'2-digit', year:'numeric' });
-      } catch (e) { /* ignore */ }
-    }
-    const sazetak = (p.description || '').replace(/<[^>]*>/g, '').trim().slice(0, 220);
-    return `
-      <a class="reddit-post" href="${link}" target="_blank" rel="noopener noreferrer">
-        <div class="reddit-post-title">${escapeHtml(naslov)}</div>
-        <div class="reddit-post-meta">
-          <span><i class="fas fa-user"></i> ${escapeHtml(autor)}</span>
-          ${datum ? `<span><i class="fas fa-calendar"></i> ${escapeHtml(datum)}</span>` : ''}
-        </div>
-        ${sazetak ? `<div class="reddit-post-excerpt">${escapeHtml(sazetak)}…</div>` : ''}
-      </a>`;
-  }).join('');
-}
-
-// ============================================================
 // UČITAVANJE PODATAKA
 // ============================================================
 async function ucitajPodatke(sezona = TRENUTNA_SEZONA) {
@@ -943,9 +850,6 @@ function pokreni() {
           popuniKola();
           kolaRenderirana = true;
         }
-        if (sekcija === 'novosti') {
-          ucitajRedditPostove();
-        }
       });
     });
 
@@ -995,14 +899,14 @@ function pokreni() {
     // Sudac / klub sezona selecti
     const sudacSel = document.getElementById("sudacSezonaSelect");
     if (sudacSel) {
-      sudacSel.addEventListener("change", (e) => {
+      sudacSel.addEventListener("change", () => {
         const ime = document.getElementById("sudacInput").value.trim();
         if (ime) prikaziSuca(ime);
       });
     }
     const klubSel = document.getElementById("klubSezonaSelect");
     if (klubSel) {
-      klubSel.addEventListener("change", (e) => {
+      klubSel.addEventListener("change", () => {
         const ime = document.getElementById("klubInput").value.trim();
         if (ime) prikaziKlub(ime);
       });
@@ -1707,8 +1611,8 @@ function napraviUsporedbaHTML(a, b, tip, sezonaA, sezonaB) {
     <table class="usporedba-tablica">
       <thead><tr>
         <th class="usporedba-kategorija">Kategorija</th>
-        <th class="usporedba-a">${escapeHtml(A.ime)}<br><small style="font-weight:400;opacity:0.7;">${nazivSezone(sezonaA)}</small></th>
-        <th class="usporedba-b">${escapeHtml(B.ime)}<br><small style="font-weight:400;opacity:0.7;">${nazivSezone(sezonaB)}</small></th>
+        <th class="usporedba-a">${A.ime}<br><small style="font-weight:400;opacity:0.7;">${nazivSezone(sezonaA)}</small></th>
+        <th class="usporedba-b">${B.ime}<br><small style="font-weight:400;opacity:0.7;">${nazivSezone(sezonaB)}</small></th>
       </tr></thead>
       <tbody>
         <tr><td class="usporedba-kategorija">Ukupno odluka</td><td class="${klasa(A.ukupno, B.ukupno)}">${A.ukupno}</td><td class="${klasa(B.ukupno, A.ukupno)}">${B.ukupno}</td></tr>

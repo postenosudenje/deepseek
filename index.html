@@ -85,7 +85,7 @@
   [data-theme="light"] {
     --bmc-bg: #f5c518;
     --bmc-fg: #0a0a0a;
-    --reddit-bg: #ff4500;
+    --reddit-bg: #d43800;
     --reddit-fg: #ffffff;
   }
 
@@ -115,10 +115,16 @@
 <div class="container">
 
   <header class="header-center" role="banner">
-    <img src="https://i.imgur.com/TMWFtd5.png"
-         alt="Pošteno suđenje – logo"
-         class="site-logo" width="200" height="200"
-         loading="eager" decoding="async" fetchpriority="high">
+    <a class="brand" href="./">
+      <img src="https://i.imgur.com/TMWFtd5.png"
+           alt=""
+           class="site-logo" width="48" height="48"
+           loading="eager" decoding="async" fetchpriority="high">
+      <span class="brand-text">
+        <span class="brand-name">Pošteno suđenje</span>
+        <span class="brand-tagline">Analiza suđenja · SuperSport HNL</span>
+      </span>
+    </a>
 
     <nav class="social-icons" aria-label="Društvene mreže">
       <a href="https://www.reddit.com/r/PostenoSudenjeHNL/" target="_blank" rel="noopener noreferrer"
@@ -166,6 +172,7 @@
   </div>
 
   <div id="skeleton" class="summary-cards" aria-hidden="true">
+    <div class="card" style="height:90px;opacity:0.3;"></div>
     <div class="card" style="height:90px;opacity:0.3;"></div>
     <div class="card" style="height:90px;opacity:0.3;"></div>
     <div class="card" style="height:90px;opacity:0.3;"></div>

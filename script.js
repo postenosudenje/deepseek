@@ -533,10 +533,9 @@ function prikaziModalKlub(klub) {
       if (!s || !s.trim()) return;
       const ime = s.trim();
       const uloga = (k === "Pomoćni 1" || k === "Pomoćni 2") ? "Pomoćni" : (k === "Glavni sudac" ? "Glavni" : k);
-      if (!poSudcu[ime]) poSudcu[ime] = { utakmica:0, zuti:0, crveni:0, penal:0, penalZa:0, penalProtiv:0, vp:0, vpo:0, pozicije:{} };
+      if (!poSudcu[ime]) poSudcu[ime] = { utakmica:0, zuti:0, crveni:0, penal:0, vp:0, vpo:0, pozicije:{} };
       poSudcu[ime].utakmica++;
       poSudcu[ime].zuti+=zU; poSudcu[ime].crveni+=cU; poSudcu[ime].penal+=pU;
-      poSudcu[ime].penalZa+=pzU; poSudcu[ime].penalProtiv+=ppU;
       poSudcu[ime].vp+=vpU; poSudcu[ime].vpo+=vpoU;
       poSudcu[ime].pozicije[uloga] = (poSudcu[ime].pozicije[uloga] || 0) + 1;
     });
@@ -591,8 +590,6 @@ function prikaziModalKlub(klub) {
                   ${s.zuti > 0 ? `<span class="item-badge">${IKONA_ZUTI} ${s.zuti}</span>` : ''}
                   ${s.crveni > 0 ? `<span class="item-badge">${IKONA_CRVENI} ${s.crveni}</span>` : ''}
                   ${s.penal > 0 ? `<span class="item-badge"><i class="fas fa-futbol" style="color:var(--blue);"></i> ${s.penal}</span>` : ''}
-                  ${s.penalZa > 0 ? `<span class="item-badge" title="Penali ZA"><i class="fas fa-futbol" style="color:var(--blue);"></i> ZA ${s.penalZa}</span>` : ''}
-                  ${s.penalProtiv > 0 ? `<span class="item-badge" title="Penali PROTIV"><i class="fas fa-futbol" style="color:var(--red-soft);"></i> P ${s.penalProtiv}</span>` : ''}
                   ${s.vp > 0 ? `<span class="item-badge">${IKONA_VAR_PRIZNAT_BADGE} ${s.vp}</span>` : ''}
                   ${s.vpo > 0 ? `<span class="item-badge">${IKONA_VAR_PONISTEN_BADGE} ${s.vpo}</span>` : ''}
                   <span class="item-badge total">Ukupno: ${s.ukupno}</span>
@@ -1369,10 +1366,9 @@ function prikaziKlub(klub) {
       if (!s || !s.trim()) return;
       const ime = s.trim();
       const uloga = (k === "Pomoćni 1" || k === "Pomoćni 2") ? "Pomoćni" : (k === "Glavni sudac" ? "Glavni" : k);
-      if (!poSudcu[ime]) poSudcu[ime] = { utakmica:0, zuti:0, crveni:0, penal:0, penalZa:0, penalProtiv:0, vp:0, vpo:0, pozicije:{} };
+      if (!poSudcu[ime]) poSudcu[ime] = { utakmica:0, zuti:0, crveni:0, penal:0, vp:0, vpo:0, pozicije:{} };
       poSudcu[ime].utakmica++;
       poSudcu[ime].zuti+=zU; poSudcu[ime].crveni+=cU; poSudcu[ime].penal+=pU;
-      poSudcu[ime].penalZa+=pzU; poSudcu[ime].penalProtiv+=ppU;
       poSudcu[ime].vp+=vpU; poSudcu[ime].vpo+=vpoU;
       poSudcu[ime].pozicije[uloga] = (poSudcu[ime].pozicije[uloga] || 0) + 1;
     });
@@ -1414,8 +1410,6 @@ function prikaziKlub(klub) {
           ${s.zuti > 0 ? `<span class="item-badge">${IKONA_ZUTI} ${s.zuti}</span>` : ''}
           ${s.crveni > 0 ? `<span class="item-badge">${IKONA_CRVENI} ${s.crveni}</span>` : ''}
           ${s.penal > 0 ? `<span class="item-badge"><i class="fas fa-futbol" style="color:var(--blue);"></i> ${s.penal}</span>` : ''}
-          ${s.penalZa > 0 ? `<span class="item-badge" title="Penali ZA"><i class="fas fa-futbol" style="color:var(--blue);"></i> ZA ${s.penalZa}</span>` : ''}
-          ${s.penalProtiv > 0 ? `<span class="item-badge" title="Penali PROTIV"><i class="fas fa-futbol" style="color:var(--red-soft);"></i> P ${s.penalProtiv}</span>` : ''}
           ${s.vp > 0 ? `<span class="item-badge">${IKONA_VAR_PRIZNAT_BADGE} ${s.vp}</span>` : ''}
           ${s.vpo > 0 ? `<span class="item-badge">${IKONA_VAR_PONISTEN_BADGE} ${s.vpo}</span>` : ''}
           <span class="item-badge total">Ukupno: ${s.ukupno}</span>

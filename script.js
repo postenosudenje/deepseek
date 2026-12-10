@@ -3,6 +3,7 @@
 // ============================================================
 
 const DATA_URL = 'data/utakmice.json';
+const REFRESH_INTERVAL_MS = 5 * 60 * 1000; // 5 minuta
 
 const SEZONE = [
   { id: 'UKUPNO', naziv: 'Sve sezone (ukupno)', aktivna: false, kombinirano: true },
@@ -27,6 +28,7 @@ let sviSuci = [];
 let sviKlubovi = [];
 let zutiChartInstance = null;
 let trenutniModal = null;
+let refreshTimer = null;
 
 const num = v => {
   const n = Number(v);
@@ -90,7 +92,7 @@ function toggleTheme() {
   const trenutna = document.documentElement.getAttribute('data-theme') || 'dark';
   const nova = trenutna === 'dark' ? 'light' : 'dark';
   document.documentElement.setAttribute('data-theme', nova);
-  localStorage.setItem(THEME_KEY, nova);
+  try { localStorage.setItem(THEME_KEY, nova); } catch (e) {}
   if (UTakmiceKompletne.length > 0) nacrtajZutiChart();
 }
 
@@ -122,7 +124,7 @@ function updateSEOForSection(section) {
     statistika: 'Statistika sudaca i klubova | Pošteno suđenje – HNL analiza',
     utakmice: 'Utakmice po kolima | Pošteno suđenje – HNL analiza',
     usporedba: 'Usporedba sudaca i klubova | Pošteno suđenje – HNL',
-    igra: 'Kviz: Pogodi suca | Pošteno suđenje'
+    novosti: 'Novosti | Pošteno suđenje – HNL analiza'
   };
   document.title = titles[section] || titles.pregled;
 }
@@ -205,14 +207,21 @@ function ocistiURL() {
   history.replaceState({}, '', novaUrl);
 }
 
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
 // ============================================================
 // PROVJERA URL-a — ?section=, ?sudac=, ?klub=
 // ============================================================
 function provjeriURL() {
   const params = new URLSearchParams(window.location.search);
+  const dozvoljeneSekcije = ['pregled', 'statistika', 'utakmice', 'usporedba', 'novosti'];
 
   const sekcijaParam = params.get('section');
-  if (sekcijaParam && ['pregled', 'statistika', 'utakmice', 'usporedba', 'igra'].includes(sekcijaParam)) {
+  if (sekcijaParam && dozvoljeneSekcije.includes(sekcijaParam)) {
     document.querySelectorAll("#mainMenu .menu-item[data-section]").forEach(m => m.classList.remove("active"));
     const menuItem = document.querySelector(`#mainMenu .menu-item[data-section="${sekcijaParam}"]`);
     if (menuItem) menuItem.classList.add("active");
@@ -229,6 +238,9 @@ function provjeriURL() {
     if (sekcijaParam === 'utakmice' && !kolaRenderirana) {
       popuniKola();
       kolaRenderirana = true;
+    }
+    if (sekcijaParam === 'novosti') {
+      ucitajRedditPostove();
     }
   } else {
     document.querySelectorAll("#mainMenu .menu-item[data-section]").forEach(m => m.classList.remove("active"));
@@ -413,21 +425,23 @@ function preuzmiCSV() {
 
   if (tip === 'sudac') {
     csv += '# Izvještaj suca: ' + ime + '\n# Sezona: ' + TRENUTNA_SEZONA + '\n# Generirano: ' + datum + '\n# Izvor: postenosudenje.com\n\n';
-    csv += 'Klub,Utakmice,Žuti,Crveni,Penal,VAR priznat,VAR poništen,Ukupno\n';
+    csv += 'Klub,Utakmice,Žuti,Crveni,Penal,Penal ZA,Penal PROTIV,VAR priznat,VAR poništen,Ukupno\n';
     const poKlubu = {};
-    let ukZ=0, ukC=0, ukP=0, ukVp=0, ukVpo=0, ukBr=0;
+    let ukZ=0, ukC=0, ukP=0, ukPZ=0, ukPP=0, ukVp=0, ukVpo=0, ukBr=0;
     UTakmiceKompletne.forEach(u => {
       if (!ulogaSuca(u, ime)) return;
       ukBr++;
-      [["Domaćin","D"],["Gost","G"]].forEach(([key, suf]) => {
+      [["Domaćin","D","G"],["Gost","G","D"]].forEach(([key, suf, protSuf]) => {
         const klub = u[key];
         if (!klub || !klub.trim()) return;
         const z = num(u["Žuti "+suf]), c = num(u["Crveni "+suf]), p = num(u["Penal "+suf]);
+        const pz = num(u["Penal "+suf]), pp = num(u["Penal "+protSuf]);
         const v1 = num(u["VAR priznat "+suf]), v2 = num(u["VAR poništen "+suf]);
-        ukZ+=z; ukC+=c; ukP+=p; ukVp+=v1; ukVpo+=v2;
-        if (!poKlubu[klub]) poKlubu[klub] = { ut:0, z:0, c:0, p:0, vp:0, vpo:0 };
+        ukZ+=z; ukC+=c; ukP+=p; ukPZ+=pz; ukPP+=pp; ukVp+=v1; ukVpo+=v2;
+        if (!poKlubu[klub]) poKlubu[klub] = { ut:0, z:0, c:0, p:0, pz:0, pp:0, vp:0, vpo:0 };
         poKlubu[klub].ut++; poKlubu[klub].z+=z; poKlubu[klub].c+=c;
-        poKlubu[klub].p+=p; poKlubu[klub].vp+=v1; poKlubu[klub].vpo+=v2;
+        poKlubu[klub].p+=p; poKlubu[klub].pz+=pz; poKlubu[klub].pp+=pp;
+        poKlubu[klub].vp+=v1; poKlubu[klub].vpo+=v2;
       });
     });
     Object.entries(poKlubu).sort((a,b)=>{
@@ -436,30 +450,33 @@ function preuzmiCSV() {
       return ub-ua;
     }).forEach(([klub, d]) => {
       const uk = d.z+d.c+d.p+d.vp+d.vpo;
-      csv += [escapeCSV(klub), d.ut, d.z, d.c, d.p, d.vp, d.vpo, uk].join(',') + '\n';
+      csv += [escapeCSV(klub), d.ut, d.z, d.c, d.p, d.pz, d.pp, d.vp, d.vpo, uk].join(',') + '\n';
     });
     const uk = ukZ+ukC+ukP+ukVp+ukVpo;
-    csv += '\n' + ['UKUPNO', ukBr, ukZ, ukC, ukP, ukVp, ukVpo, uk].join(',') + '\n';
+    csv += '\n' + ['UKUPNO', ukBr, ukZ, ukC, ukP, ukPZ, ukPP, ukVp, ukVpo, uk].join(',') + '\n';
   } else {
     csv += '# Izvještaj kluba: ' + ime + '\n# Sezona: ' + TRENUTNA_SEZONA + '\n# Generirano: ' + datum + '\n# Izvor: postenosudenje.com\n\n';
-    csv += 'Sudac,Utakmice,Žuti,Crveni,Penal,VAR priznat,VAR poništen,Ukupno\n';
+    csv += 'Sudac,Utakmice,Žuti,Crveni,Penal,Penal ZA,Penal PROTIV,VAR priznat,VAR poništen,Ukupno\n';
     const poSudcu = {};
-    let ukZ=0, ukC=0, ukP=0, ukVp=0, ukVpo=0, ukBr=0;
+    let ukZ=0, ukC=0, ukP=0, ukPZ=0, ukPP=0, ukVp=0, ukVpo=0, ukBr=0;
     UTakmiceKompletne.forEach(u => {
       const jd = u["Domaćin"] === ime, jg = u["Gost"] === ime;
       if (!jd && !jg) return;
       ukBr++;
       const suf = jd ? "D" : "G";
+      const protSuf = jd ? "G" : "D";
       const z = num(u["Žuti "+suf]), c = num(u["Crveni "+suf]), p = num(u["Penal "+suf]);
+      const pz = num(u["Penal "+suf]), pp = num(u["Penal "+protSuf]);
       const v1 = num(u["VAR priznat "+suf]), v2 = num(u["VAR poništen "+suf]);
-      ukZ+=z; ukC+=c; ukP+=p; ukVp+=v1; ukVpo+=v2;
+      ukZ+=z; ukC+=c; ukP+=p; ukPZ+=pz; ukPP+=pp; ukVp+=v1; ukVpo+=v2;
       ["Glavni sudac","Pomoćni 1","Pomoćni 2","VAR","AVAR"].forEach(k => {
         const s = u[k];
         if (!s || !s.trim()) return;
         const imeS = s.trim();
-        if (!poSudcu[imeS]) poSudcu[imeS] = { ut:0, z:0, c:0, p:0, vp:0, vpo:0 };
+        if (!poSudcu[imeS]) poSudcu[imeS] = { ut:0, z:0, c:0, p:0, pz:0, pp:0, vp:0, vpo:0 };
         poSudcu[imeS].ut++; poSudcu[imeS].z+=z; poSudcu[imeS].c+=c;
-        poSudcu[imeS].p+=p; poSudcu[imeS].vp+=v1; poSudcu[imeS].vpo+=v2;
+        poSudcu[imeS].p+=p; poSudcu[imeS].pz+=pz; poSudcu[imeS].pp+=pp;
+        poSudcu[imeS].vp+=v1; poSudcu[imeS].vpo+=v2;
       });
     });
     Object.entries(poSudcu).sort((a,b)=>{
@@ -468,10 +485,10 @@ function preuzmiCSV() {
       return ub-ua;
     }).forEach(([sudac, d]) => {
       const uk = d.z+d.c+d.p+d.vp+d.vpo;
-      csv += [escapeCSV(sudac), d.ut, d.z, d.c, d.p, d.vp, d.vpo, uk].join(',') + '\n';
+      csv += [escapeCSV(sudac), d.ut, d.z, d.c, d.p, d.pz, d.pp, d.vp, d.vpo, uk].join(',') + '\n';
     });
     const uk = ukZ+ukC+ukP+ukVp+ukVpo;
-    csv += '\n' + ['UKUPNO', ukBr, ukZ, ukC, ukP, ukVp, ukVpo, uk].join(',') + '\n';
+    csv += '\n' + ['UKUPNO', ukBr, ukZ, ukC, ukP, ukPZ, ukPP, ukVp, ukVpo, uk].join(',') + '\n';
   }
 
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -508,24 +525,28 @@ function prikaziModalKlub(klub) {
   trenutniModal = { tip: 'klub', ime: klub };
   postaviURL('klub', klub);
 
-  let zuti=0, crveni=0, penal=0, vp=0, vpo=0, brojUtakmica=0;
+  let zuti=0, crveni=0, penal=0, penalZa=0, penalProtiv=0, vp=0, vpo=0, brojUtakmica=0;
   const poSudcu = {};
   UTakmiceKompletne.forEach(u => {
     const jd = u["Domaćin"] === klub, jg = u["Gost"] === klub;
     if (!jd && !jg) return;
     brojUtakmica++;
     const suf = jd ? "D" : "G";
+    const protSuf = jd ? "G" : "D";
     const zU = num(u["Žuti "+suf]), cU = num(u["Crveni "+suf]), pU = num(u["Penal "+suf]);
+    const pzU = num(u["Penal "+suf]), ppU = num(u["Penal "+protSuf]);
     const vpU = num(u["VAR priznat "+suf]), vpoU = num(u["VAR poništen "+suf]);
-    zuti+=zU; crveni+=cU; penal+=pU; vp+=vpU; vpo+=vpoU;
+    zuti+=zU; crveni+=cU; penal+=pU; penalZa+=pzU; penalProtiv+=ppU;
+    vp+=vpU; vpo+=vpoU;
     ["Glavni sudac","Pomoćni 1","Pomoćni 2","VAR","AVAR"].forEach(k => {
       const s = u[k];
       if (!s || !s.trim()) return;
       const ime = s.trim();
       const uloga = (k === "Pomoćni 1" || k === "Pomoćni 2") ? "Pomoćni" : (k === "Glavni sudac" ? "Glavni" : k);
-      if (!poSudcu[ime]) poSudcu[ime] = { utakmica:0, zuti:0, crveni:0, penal:0, vp:0, vpo:0, pozicije:{} };
+      if (!poSudcu[ime]) poSudcu[ime] = { utakmica:0, zuti:0, crveni:0, penal:0, penalZa:0, penalProtiv:0, vp:0, vpo:0, pozicije:{} };
       poSudcu[ime].utakmica++;
       poSudcu[ime].zuti+=zU; poSudcu[ime].crveni+=cU; poSudcu[ime].penal+=pU;
+      poSudcu[ime].penalZa+=pzU; poSudcu[ime].penalProtiv+=ppU;
       poSudcu[ime].vp+=vpU; poSudcu[ime].vpo+=vpoU;
       poSudcu[ime].pozicije[uloga] = (poSudcu[ime].pozicije[uloga] || 0) + 1;
     });
@@ -544,6 +565,8 @@ function prikaziModalKlub(klub) {
     .map(([ime, d]) => ({ ime, ...d, ukupno: d.zuti+d.crveni+d.penal+d.vp+d.vpo }))
     .sort((a, b) => b.ukupno - a.ukupno || a.ime.localeCompare(b.ime, "hr"));
 
+  const razlika = penalZa - penalProtiv;
+
   let html = `
     <div class="modal-section">
       <div class="stats-grid">
@@ -552,6 +575,9 @@ function prikaziModalKlub(klub) {
         <div class="stat-item"><div class="label"><i class="fas fa-futbol" style="color:var(--blue);"></i> Penal</div><div class="value penalty">${penal}</div><div class="per-match">${(penal/(brojUtakmica||1)).toFixed(2)} po utakmici</div></div>
         <div class="stat-item"><div class="label">${IKONA_VAR_PRIZNAT} VAR priznati</div><div class="value var">${vp}</div><div class="per-match">${(vp/(brojUtakmica||1)).toFixed(2)} po utakmici</div></div>
         <div class="stat-item"><div class="label">${IKONA_VAR_PONISTEN} VAR poništeni</div><div class="value var">${vpo}</div><div class="per-match">${(vpo/(brojUtakmica||1)).toFixed(2)} po utakmici</div></div>
+        <div class="stat-item"><div class="label"><i class="fas fa-futbol" style="color:var(--blue);"></i> Penali ZA</div><div class="value penalty">${penalZa}</div><div class="per-match">${(penalZa/(brojUtakmica||1)).toFixed(2)} po utakmici</div></div>
+        <div class="stat-item"><div class="label"><i class="fas fa-futbol" style="color:var(--red-soft);"></i> Penali PROTIV</div><div class="value red">${penalProtiv}</div><div class="per-match">${(penalProtiv/(brojUtakmica||1)).toFixed(2)} po utakmici</div></div>
+        <div class="stat-item"><div class="label"><i class="fas fa-scale-balanced" style="color:${razlika >= 0 ? 'var(--green)' : 'var(--red-soft)'};"></i> Razlika</div><div class="value ${razlika >= 0 ? 'var' : 'red'}">${razlika >= 0 ? '+' : ''}${razlika}</div><div class="per-match">ZA − PROTIV</div></div>
       </div>
     </div>
     <p class="table-info" style="margin-top:0;">
@@ -575,6 +601,8 @@ function prikaziModalKlub(klub) {
                   ${s.zuti > 0 ? `<span class="item-badge">${IKONA_ZUTI} ${s.zuti}</span>` : ''}
                   ${s.crveni > 0 ? `<span class="item-badge">${IKONA_CRVENI} ${s.crveni}</span>` : ''}
                   ${s.penal > 0 ? `<span class="item-badge"><i class="fas fa-futbol" style="color:var(--blue);"></i> ${s.penal}</span>` : ''}
+                  ${s.penalZa > 0 ? `<span class="item-badge" title="Penali ZA"><i class="fas fa-futbol" style="color:var(--blue);"></i> ZA ${s.penalZa}</span>` : ''}
+                  ${s.penalProtiv > 0 ? `<span class="item-badge" title="Penali PROTIV"><i class="fas fa-futbol" style="color:var(--red-soft);"></i> P ${s.penalProtiv}</span>` : ''}
                   ${s.vp > 0 ? `<span class="item-badge">${IKONA_VAR_PRIZNAT_BADGE} ${s.vp}</span>` : ''}
                   ${s.vpo > 0 ? `<span class="item-badge">${IKONA_VAR_PONISTEN_BADGE} ${s.vpo}</span>` : ''}
                   <span class="item-badge total">Ukupno: ${s.ukupno}</span>
@@ -712,6 +740,89 @@ function prikaziModalSudac(ime) {
 }
 
 // ============================================================
+// REDDIT FEED
+// ============================================================
+const REDDIT_SUB = 'PostenoSudenjeHNL';
+const REDDIT_RSS = `https://www.reddit.com/r/${REDDIT_SUB}/.rss`;
+const REDDIT_PROXY = `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(REDDIT_RSS)}&count=15`;
+const REDDIT_CACHE_KEY = 'posteno_sudenje_reddit_cache_v1';
+const REDDIT_CACHE_TTL = 10 * 60 * 1000; // 10 min
+
+async function ucitajRedditPostove(forceRefresh = false) {
+  const el = document.getElementById('redditFeed');
+  if (!el) return;
+  if (el.dataset.loaded === '1' && !forceRefresh) return;
+
+  // Provjeri cache
+  if (!forceRefresh) {
+    try {
+      const raw = localStorage.getItem(REDDIT_CACHE_KEY);
+      if (raw) {
+        const cached = JSON.parse(raw);
+        if (cached && cached.ts && (Date.now() - cached.ts) < REDDIT_CACHE_TTL && Array.isArray(cached.items)) {
+          renderRedditPostove(el, cached.items);
+          el.dataset.loaded = '1';
+          return;
+        }
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  el.innerHTML = `<div class="reddit-loading"><i class="fas fa-spinner fa-spin"></i> Učitavanje objava…</div>`;
+  el.dataset.loaded = '';
+
+  try {
+    const r = await fetch(REDDIT_PROXY, { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    if (data.status !== 'ok' || !Array.isArray(data.items)) throw new Error('Neispravan format');
+    const items = data.items.slice(0, 15);
+    try {
+      localStorage.setItem(REDDIT_CACHE_KEY, JSON.stringify({ ts: Date.now(), items }));
+    } catch (e) { /* ignore */ }
+    renderRedditPostove(el, items);
+    el.dataset.loaded = '1';
+  } catch (e) {
+    el.innerHTML = `
+      <div class="reddit-error">
+        <i class="fas fa-triangle-exclamation"></i>
+        Nije moguće učitati objave automatski.
+        <a href="https://www.reddit.com/r/${REDDIT_SUB}/" target="_blank" rel="noopener noreferrer">
+          Otvori r/${REDDIT_SUB} na Redditu →
+        </a>
+      </div>`;
+  }
+}
+
+function renderRedditPostove(el, items) {
+  if (!items || items.length === 0) {
+    el.innerHTML = `<div class="reddit-empty">Još nema objava. <a href="https://www.reddit.com/r/${REDDIT_SUB}/" target="_blank" rel="noopener noreferrer">Otvori na Redditu →</a></div>`;
+    return;
+  }
+  el.innerHTML = items.map(p => {
+    const naslov = p.title || '(bez naslova)';
+    const link = p.link || `https://www.reddit.com/r/${REDDIT_SUB}/`;
+    const autor = p.author || 'anonimno';
+    let datum = '';
+    if (p.pubDate) {
+      try {
+        datum = new Date(p.pubDate).toLocaleDateString('hr-HR', { day:'2-digit', month:'2-digit', year:'numeric' });
+      } catch (e) { /* ignore */ }
+    }
+    const sazetak = (p.description || '').replace(/<[^>]*>/g, '').trim().slice(0, 220);
+    return `
+      <a class="reddit-post" href="${link}" target="_blank" rel="noopener noreferrer">
+        <div class="reddit-post-title">${escapeHtml(naslov)}</div>
+        <div class="reddit-post-meta">
+          <span><i class="fas fa-user"></i> ${escapeHtml(autor)}</span>
+          ${datum ? `<span><i class="fas fa-calendar"></i> ${escapeHtml(datum)}</span>` : ''}
+        </div>
+        ${sazetak ? `<div class="reddit-post-excerpt">${escapeHtml(sazetak)}…</div>` : ''}
+      </a>`;
+  }).join('');
+}
+
+// ============================================================
 // UČITAVANJE PODATAKA
 // ============================================================
 async function ucitajPodatke(sezona = TRENUTNA_SEZONA) {
@@ -720,7 +831,7 @@ async function ucitajPodatke(sezona = TRENUTNA_SEZONA) {
 
   if (!PODACI_UCITANI) {
     try {
-      const r = await fetch(DATA_URL, { cache: 'default' });
+      const r = await fetch(DATA_URL, { cache: 'no-store' });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       SVI_PODACI = await r.json();
       PODACI_UCITANI = true;
@@ -832,6 +943,9 @@ function pokreni() {
           popuniKola();
           kolaRenderirana = true;
         }
+        if (sekcija === 'novosti') {
+          ucitajRedditPostove();
+        }
       });
     });
 
@@ -839,7 +953,83 @@ function pokreni() {
     if (koloSel) {
       koloSel.addEventListener("change", e => prikaziKolo(Number(e.target.value)));
     }
+
+    // Gumbi u modalu
+    const modalClose = document.getElementById("modalClose");
+    if (modalClose) modalClose.addEventListener("click", closeModal);
+    const modalShareBtn = document.getElementById("modalShareBtn");
+    if (modalShareBtn) {
+      modalShareBtn.addEventListener("click", () => {
+        if (trenutniModal) podijeli(trenutniModal.tip, trenutniModal.ime);
+      });
+    }
+    const modalCopyBtn = document.getElementById("modalCopyBtn");
+    if (modalCopyBtn) modalCopyBtn.addEventListener("click", kopirajLink);
+    const modalCsvBtn = document.getElementById("modalCsvBtn");
+    if (modalCsvBtn) modalCsvBtn.addEventListener("click", preuzmiCSV);
+
+    // Zatvori modal klikom izvan
+    const overlay = document.getElementById("modalOverlay");
+    if (overlay) {
+      overlay.addEventListener("click", (e) => {
+        if (e.target === overlay) closeModal();
+      });
+    }
+    // ESC zatvara modal
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        const ov = document.getElementById("modalOverlay");
+        if (ov && ov.classList.contains("visible")) closeModal();
+      }
+    });
+
+    // Theme toggle
+    const themeBtn = document.getElementById("themeToggle");
+    if (themeBtn) themeBtn.addEventListener("click", toggleTheme);
+
+    // Sezona picker
+    document.querySelectorAll("#seasonPicker .menu-item").forEach(btn => {
+      btn.addEventListener("click", () => promijeniSezonu(btn.dataset.season));
+    });
+
+    // Sudac / klub sezona selecti
+    const sudacSel = document.getElementById("sudacSezonaSelect");
+    if (sudacSel) {
+      sudacSel.addEventListener("change", (e) => {
+        const ime = document.getElementById("sudacInput").value.trim();
+        if (ime) prikaziSuca(ime);
+      });
+    }
+    const klubSel = document.getElementById("klubSezonaSelect");
+    if (klubSel) {
+      klubSel.addEventListener("change", (e) => {
+        const ime = document.getElementById("klubInput").value.trim();
+        if (ime) prikaziKlub(ime);
+      });
+    }
   }
+
+  // Postavi aktivni gumb sezone
+  document.querySelectorAll("#seasonPicker .menu-item").forEach(btn => {
+    const aktivan = btn.dataset.season === TRENUTNA_SEZONA;
+    btn.classList.toggle("active", aktivan);
+    btn.setAttribute("aria-pressed", aktivan ? "true" : "false");
+  });
+
+  pokreniAutoRefresh();
+}
+
+function pokreniAutoRefresh() {
+  if (refreshTimer) clearInterval(refreshTimer);
+  refreshTimer = setInterval(async () => {
+    if (document.visibilityState === 'hidden') return;
+    try {
+      PODACI_UCITANI = false;
+      await ucitajPodatke(TRENUTNA_SEZONA);
+    } catch (e) {
+      console.warn('Auto-refresh nije uspio:', e);
+    }
+  }, REFRESH_INTERVAL_MS);
 }
 
 async function promijeniSezonu(novaSezona) {
@@ -1125,6 +1315,7 @@ function popuniKlubove() {
 
 function popuniKola() {
   const sel = document.getElementById("koloSelect");
+  if (!sel) return;
   sel.innerHTML = "";
 
   const svaKola = [...new Set(UTakmice.map(u => num(u.Kolo)))]
@@ -1256,24 +1447,28 @@ function prikaziKlub(klub) {
   const utakmice = dohvatiUtakmiceZaSezonu(sezona);
   const kompletne = filtrirajKompletneKola(utakmice);
 
-  let zuti=0, crveni=0, penal=0, vp=0, vpo=0, broj=0;
+  let zuti=0, crveni=0, penal=0, penalZa=0, penalProtiv=0, vp=0, vpo=0, broj=0;
   const poSudcu = {};
   kompletne.forEach(u => {
     const jd = u["Domaćin"] === klub, jg = u["Gost"] === klub;
     if (!jd && !jg) return;
     broj++;
     const suf = jd ? "D" : "G";
+    const protSuf = jd ? "G" : "D";
     const zU=num(u["Žuti "+suf]), cU=num(u["Crveni "+suf]), pU=num(u["Penal "+suf]);
+    const pzU=num(u["Penal "+suf]), ppU=num(u["Penal "+protSuf]);
     const vpU=num(u["VAR priznat "+suf]), vpoU=num(u["VAR poništen "+suf]);
-    zuti+=zU; crveni+=cU; penal+=pU; vp+=vpU; vpo+=vpoU;
+    zuti+=zU; crveni+=cU; penal+=pU; penalZa+=pzU; penalProtiv+=ppU;
+    vp+=vpU; vpo+=vpoU;
     ["Glavni sudac","Pomoćni 1","Pomoćni 2","VAR","AVAR"].forEach(k => {
       const s = u[k];
       if (!s || !s.trim()) return;
       const ime = s.trim();
       const uloga = (k === "Pomoćni 1" || k === "Pomoćni 2") ? "Pomoćni" : (k === "Glavni sudac" ? "Glavni" : k);
-      if (!poSudcu[ime]) poSudcu[ime] = { utakmica:0, zuti:0, crveni:0, penal:0, vp:0, vpo:0, pozicije:{} };
+      if (!poSudcu[ime]) poSudcu[ime] = { utakmica:0, zuti:0, crveni:0, penal:0, penalZa:0, penalProtiv:0, vp:0, vpo:0, pozicije:{} };
       poSudcu[ime].utakmica++;
       poSudcu[ime].zuti+=zU; poSudcu[ime].crveni+=cU; poSudcu[ime].penal+=pU;
+      poSudcu[ime].penalZa+=pzU; poSudcu[ime].penalProtiv+=ppU;
       poSudcu[ime].vp+=vpU; poSudcu[ime].vpo+=vpoU;
       poSudcu[ime].pozicije[uloga] = (poSudcu[ime].pozicije[uloga] || 0) + 1;
     });
@@ -1295,6 +1490,8 @@ function prikaziKlub(klub) {
     <div class="stat-item"><div class="label">${IKONA_ZUTI} Žuti</div><div class="value yellow">${zuti}</div><div class="per-match">${(zuti/n).toFixed(2)} / utakmica</div></div>
     <div class="stat-item"><div class="label">${IKONA_CRVENI} Crveni</div><div class="value red">${crveni}</div><div class="per-match">${(crveni/n).toFixed(2)} / utakmica</div></div>
     <div class="stat-item"><div class="label"><i class="fas fa-futbol" style="color:var(--blue);"></i> Penal</div><div class="value penalty">${penal}</div><div class="per-match">${(penal/n).toFixed(2)} / utakmica</div></div>
+    <div class="stat-item"><div class="label"><i class="fas fa-futbol" style="color:var(--blue);"></i> Pen. ZA</div><div class="value penalty">${penalZa}</div><div class="per-match">${(penalZa/n).toFixed(2)} / utakmica</div></div>
+    <div class="stat-item"><div class="label"><i class="fas fa-futbol" style="color:var(--red-soft);"></i> Pen. PROTIV</div><div class="value red">${penalProtiv}</div><div class="per-match">${(penalProtiv/n).toFixed(2)} / utakmica</div></div>
     <div class="stat-item"><div class="label">${IKONA_VAR_PRIZNAT} VAR+</div><div class="value var">${vp}</div><div class="per-match">${(vp/n).toFixed(2)} / utakmica</div></div>
     <div class="stat-item"><div class="label">${IKONA_VAR_PONISTEN} VAR−</div><div class="value var">${vpo}</div><div class="per-match">${(vpo/n).toFixed(2)} / utakmica</div></div>
   `;
@@ -1313,6 +1510,8 @@ function prikaziKlub(klub) {
           ${s.zuti > 0 ? `<span class="item-badge">${IKONA_ZUTI} ${s.zuti}</span>` : ''}
           ${s.crveni > 0 ? `<span class="item-badge">${IKONA_CRVENI} ${s.crveni}</span>` : ''}
           ${s.penal > 0 ? `<span class="item-badge"><i class="fas fa-futbol" style="color:var(--blue);"></i> ${s.penal}</span>` : ''}
+          ${s.penalZa > 0 ? `<span class="item-badge" title="Penali ZA"><i class="fas fa-futbol" style="color:var(--blue);"></i> ZA ${s.penalZa}</span>` : ''}
+          ${s.penalProtiv > 0 ? `<span class="item-badge" title="Penali PROTIV"><i class="fas fa-futbol" style="color:var(--red-soft);"></i> P ${s.penalProtiv}</span>` : ''}
           ${s.vp > 0 ? `<span class="item-badge">${IKONA_VAR_PRIZNAT_BADGE} ${s.vp}</span>` : ''}
           ${s.vpo > 0 ? `<span class="item-badge">${IKONA_VAR_PONISTEN_BADGE} ${s.vpo}</span>` : ''}
           <span class="item-badge total">Ukupno: ${s.ukupno}</span>
@@ -1375,13 +1574,15 @@ function prikaziKolo(kolo) {
 function izracunajKlubove() {
   kluboviCache = {};
   UTakmiceKompletne.forEach(u => {
-    [["Domaćin","D"],["Gost","G"]].forEach(([key, suf]) => {
+    [["Domaćin","D","G"],["Gost","G","D"]].forEach(([key, suf, protSuf]) => {
       const k = u[key];
       if (!k || !k.trim()) return;
-      if (!kluboviCache[k]) kluboviCache[k] = {naziv:k, zuti:0, crveni:0, penal:0, vp:0, vpo:0};
+      if (!kluboviCache[k]) kluboviCache[k] = { naziv:k, zuti:0, crveni:0, penal:0, penalZa:0, penalProtiv:0, vp:0, vpo:0 };
       kluboviCache[k].zuti += num(u["Žuti "+suf]);
       kluboviCache[k].crveni += num(u["Crveni "+suf]);
       kluboviCache[k].penal += num(u["Penal "+suf]);
+      kluboviCache[k].penalZa += num(u["Penal "+suf]);
+      kluboviCache[k].penalProtiv += num(u["Penal "+protSuf]);
       kluboviCache[k].vp += num(u["VAR priznat "+suf]);
       kluboviCache[k].vpo += num(u["VAR poništen "+suf]);
     });
@@ -1401,7 +1602,7 @@ function renderKlubTablicu() {
     const isActive = th.dataset.key === sortState.key;
     th.classList.toggle("active", isActive);
     const arrow = th.querySelector(".arrow");
-    arrow.textContent = isActive ? (sortState.dir === 1 ? "▲" : "▼") : "▲▼";
+    if (arrow) arrow.textContent = isActive ? (sortState.dir === 1 ? "▲" : "▼") : "▲▼";
   });
   const fragment = document.createDocumentFragment();
   arr.forEach(d => {
@@ -1412,6 +1613,8 @@ function renderKlubTablicu() {
       <td style="color:var(--yellow); font-weight:700;">${d.zuti}</td>
       <td style="color:var(--red-soft); font-weight:700;">${d.crveni}</td>
       <td style="color:var(--blue); font-weight:600;">${d.penal}</td>
+      <td style="color:var(--blue); font-weight:600;">${d.penalZa}</td>
+      <td style="color:var(--red-soft); font-weight:600;">${d.penalProtiv}</td>
       <td style="color:var(--green); font-weight:600;">${d.vp}</td>
       <td style="color:var(--text-muted); font-weight:600;">${d.vpo}</td>
     `;
@@ -1461,25 +1664,22 @@ function izracunajStatKlubZaSezonu(ime, sezona) {
   if (!ime) return null;
   const utakmice = dohvatiUtakmiceZaSezonu(sezona);
   const kompletne = filtrirajKompletneKola(utakmice);
-  let z=0, c=0, p=0, v1=0, v2=0, br=0;
+  let z=0, c=0, p=0, pz=0, pp=0, v1=0, v2=0, br=0;
   kompletne.forEach(u => {
     const jd = u["Domaćin"] === ime, jg = u["Gost"] === ime;
     if (!jd && !jg) return;
     br++;
     const suf = jd ? "D" : "G";
+    const protSuf = jd ? "G" : "D";
     z += num(u["Žuti "+suf]);
     c += num(u["Crveni "+suf]);
     p += num(u["Penal "+suf]);
+    pz += num(u["Penal "+suf]);
+    pp += num(u["Penal "+protSuf]);
     v1 += num(u["VAR priznat "+suf]);
     v2 += num(u["VAR poništen "+suf]);
   });
-  return { ime, br, z, c, p, v1, v2, ukupno: z+c+p+v1+v2, sezona };
-}
-
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
+  return { ime, br, z, c, p, pz, pp, v1, v2, ukupno: z+c+p+v1+v2, sezona };
 }
 
 function napraviUsporedbaHTML(a, b, tip, sezonaA, sezonaB) {
@@ -1498,6 +1698,11 @@ function napraviUsporedbaHTML(a, b, tip, sezonaA, sezonaB) {
     const s = SEZONE.find(x => x.id === id);
     return s ? s.naziv : id;
   }
+  const extraRedovi = tip === 'klub' ? `
+    <tr><td class="usporedba-kategorija">Penali ZA</td><td class="${klasa(A.pz, B.pz)}">${A.pz}</td><td class="${klasa(B.pz, A.pz)}">${B.pz}</td></tr>
+    <tr><td class="usporedba-kategorija">Penali PROTIV</td><td class="${klasa(A.pp, B.pp)}">${A.pp}</td><td class="${klasa(B.pp, A.pp)}">${B.pp}</td></tr>
+    <tr><td class="usporedba-kategorija">Razlika penala</td><td class="${klasa(A.pz-A.pp, B.pz-B.pp)}">${A.pz-A.pp >= 0 ? '+' : ''}${A.pz-A.pp}</td><td class="${klasa(B.pz-B.pp, A.pz-A.pp)}">${B.pz-B.pp >= 0 ? '+' : ''}${B.pz-B.pp}</td></tr>
+  ` : '';
   return `
     <table class="usporedba-tablica">
       <thead><tr>
@@ -1512,6 +1717,7 @@ function napraviUsporedbaHTML(a, b, tip, sezonaA, sezonaB) {
         <tr><td class="usporedba-kategorija">Žuti kartoni</td><td class="${klasa(A.z, B.z)}">${A.z}</td><td class="${klasa(B.z, A.z)}">${B.z}</td></tr>
         <tr><td class="usporedba-kategorija">Crveni kartoni</td><td class="${klasa(A.c, B.c)}">${A.c}</td><td class="${klasa(B.c, A.c)}">${B.c}</td></tr>
         <tr><td class="usporedba-kategorija">Penali</td><td class="${klasa(A.p, B.p)}">${A.p}</td><td class="${klasa(B.p, A.p)}">${B.p}</td></tr>
+        ${extraRedovi}
         <tr><td class="usporedba-kategorija">VAR priznati</td><td class="${klasa(A.v1, B.v1)}">${A.v1}</td><td class="${klasa(B.v1, A.v1)}">${B.v1}</td></tr>
         <tr><td class="usporedba-kategorija">VAR poništeni</td><td class="${klasa(A.v2, B.v2)}">${A.v2}</td><td class="${klasa(B.v2, A.v2)}">${B.v2}</td></tr>
       </tbody>
@@ -1546,589 +1752,8 @@ function azurirajUsporedbuKlubova(a, b) {
 }
 
 // ============================================================
-// IGRA — KVIZ
-// ============================================================
-const IGRA_KEY = 'posteno_sudenje_igra_rekord';
-const IGRA_BROJ_PITANJA = 15;
-
-let igraState = {
-  pitanja: [],
-  trenutno: 0,
-  jokeriPreostalo: 3,
-  odgovoreno: false
-};
-
-function igraDohvatiRekord() {
-  try {
-    const r = localStorage.getItem(IGRA_KEY);
-    return r ? parseInt(r, 10) : 0;
-  } catch (e) { return 0; }
-}
-
-function igraSpremiRekord(brojTocnih) {
-  try {
-    const trenutni = igraDohvatiRekord();
-    if (brojTocnih > trenutni) {
-      localStorage.setItem(IGRA_KEY, String(brojTocnih));
-      return true;
-    }
-    return false;
-  } catch (e) { return false; }
-}
-
-function igraPrikaziRekord() {
-  const rekord = igraDohvatiRekord();
-  const el = document.getElementById('igraRekord');
-  const elKraj = document.getElementById('igraRekordKraj');
-  const html = rekord > 0
-    ? `<i class="fas fa-trophy"></i> Tvoj rekord: ${rekord} / ${IGRA_BROJ_PITANJA} točnih`
-    : `<i class="fas fa-trophy"></i> Još nemaš rekord — budi prvi!`;
-  if (el) el.innerHTML = html;
-  if (elKraj) elKraj.innerHTML = html;
-}
-
-function igraNasumicnoOdaberi(arr, n) {
-  const kopija = [...arr];
-  const rezultat = [];
-  for (let i = 0; i < n && kopija.length > 0; i++) {
-    const idx = Math.floor(Math.random() * kopija.length);
-    rezultat.push(kopija.splice(idx, 1)[0]);
-  }
-  return rezultat;
-}
-
-function igraGenerirajBrojOpcije(tocan) {
-  const opcije = new Set([tocan]);
-  let pokusaj = 0;
-  while (opcije.size < 4 && pokusaj < 50) {
-    pokusaj++;
-    const offset = Math.floor(Math.random() * 9) - 4;
-    const kandidat = tocan + offset;
-    if (kandidat >= 0 && kandidat !== tocan) opcije.add(kandidat);
-  }
-  let dodatak = 1;
-  while (opcije.size < 4) {
-    opcije.add(tocan + dodatak);
-    dodatak++;
-  }
-  return igraNasumicnoOdaberi([...opcije], 4);
-}
-
-function igraGenerirajPitanja() {
-  const sveUtakmice = [];
-  if (SVI_PODACI) {
-    if (SVI_PODACI.aktivna) SVI_PODACI.aktivna.forEach(u => sveUtakmice.push({ ...u, _sezona: 'AKTIVNA' }));
-    if (SVI_PODACI['2025-26']) SVI_PODACI['2025-26'].forEach(u => sveUtakmice.push({ ...u, _sezona: '2025-26' }));
-  }
-  const validne = sveUtakmice.filter(u =>
-    u['Glavni sudac'] && String(u['Glavni sudac']).trim() &&
-    u['Domaćin'] && u['Gost'] && num(u.Kolo) >= 1
-  );
-  if (validne.length < 10) return [];
-
-  const sviSuci = [...new Set(validne.map(u => String(u['Glavni sudac']).trim()))];
-  const sviKlubovi = [...new Set([
-    ...validne.map(u => String(u['Domaćin']).trim()),
-    ...validne.map(u => String(u['Gost']).trim())
-  ])];
-  if (sviSuci.length < 4 || sviKlubovi.length < 4) return [];
-
-  const poSudcu = {};
-  sviSuci.forEach(s => {
-    poSudcu[s] = { zuti: 0, crveni: 0, penal: 0, vp: 0, vpo: 0, utakmica: 0 };
-  });
-  validne.forEach(u => {
-    const s = String(u['Glavni sudac']).trim();
-    poSudcu[s].utakmica++;
-    poSudcu[s].zuti += num(u['Žuti D']) + num(u['Žuti G']);
-    poSudcu[s].crveni += num(u['Crveni D']) + num(u['Crveni G']);
-    poSudcu[s].penal += num(u['Penal D']) + num(u['Penal G']);
-    poSudcu[s].vp += num(u['VAR priznat D']) + num(u['VAR priznat G']);
-    poSudcu[s].vpo += num(u['VAR poništen D']) + num(u['VAR poništen G']);
-  });
-
-  const poKlubu = {};
-  sviKlubovi.forEach(k => {
-    poKlubu[k] = { zuti: 0, crveni: 0, penal: 0 };
-  });
-  validne.forEach(u => {
-    ['Domaćin', 'Gost'].forEach(key => {
-      const klub = String(u[key]).trim();
-      const suf = key === 'Domaćin' ? 'D' : 'G';
-      if (!poKlubu[klub]) return;
-      poKlubu[klub].zuti += num(u['Žuti ' + suf]);
-      poKlubu[klub].crveni += num(u['Crveni ' + suf]);
-      poKlubu[klub].penal += num(u['Penal ' + suf]);
-    });
-  });
-
-  const svaPitanja = [];
-
-  // TIP 1
-  igraNasumicnoOdaberi(validne, 6).forEach(u => {
-    const tocan = String(u['Glavni sudac']).trim();
-    const ostali = sviSuci.filter(s => s !== tocan);
-    const lazni = igraNasumicnoOdaberi(ostali, 3);
-    const odgovori = igraNasumicnoOdaberi([tocan, ...lazni], 4);
-
-    const zuti = num(u['Žuti D']) + num(u['Žuti G']);
-    const crveni = num(u['Crveni D']) + num(u['Crveni G']);
-    const penal = num(u['Penal D']) + num(u['Penal G']);
-    const vp = num(u['VAR priznat D']) + num(u['VAR priznat G']);
-    const vpo = num(u['VAR poništen D']) + num(u['VAR poništen G']);
-    const ukupnoOdluka = zuti + crveni + penal + vp + vpo;
-
-    const odluke = [];
-    if (zuti > 0) odluke.push(`🟨 ${zuti} žutih`);
-    if (crveni > 0) odluke.push(`🟥 ${crveni} crvenih`);
-    if (penal > 0) odluke.push(`⚽ ${penal} penala`);
-    if (vp > 0) odluke.push(`📺 ${vp} VAR priznatih`);
-    if (vpo > 0) odluke.push(`📺 ${vpo} VAR poništenih`);
-
-    const odlukeTekst = odluke.length > 0
-      ? ` · ${ukupnoOdluka} odluka (${odluke.join(', ')})`
-      : ` · bez odluka`;
-
-    svaPitanja.push({
-      tip: 'sudac',
-      pitanje: 'Koji sudac je sudio ovu utakmicu?',
-      kontekst: `<strong>${u['Domaćin']}</strong> <span class="vs-badge">vs</span> <strong>${u['Gost']}</strong> · ${u.Kolo}. kolo${odlukeTekst}`,
-      odgovori,
-      tocan
-    });
-  });
-
-  // TIP 2
-  const tipoviBrojeva = ['zuti', 'crveni', 'penal'];
-  igraNasumicnoOdaberi(sviSuci, 6).forEach((sudac, idx) => {
-    const tip = tipoviBrojeva[idx % tipoviBrojeva.length];
-    const ukupno = poSudcu[sudac][tip];
-    const nazivTipa = tip === 'zuti' ? 'žutih kartona' : tip === 'crveni' ? 'crvenih kartona' : 'penala';
-    const nazivIkone = tip === 'zuti' ? '🟨' : tip === 'crveni' ? '🟥' : '⚽';
-    const odgovori = igraGenerirajBrojOpcije(ukupno);
-    svaPitanja.push({
-      tip: 'broj',
-      pitanje: `Koliko je ${nazivTipa} ${nazivIkone} dosudio sudac u svim utakmicama?`,
-      kontekst: `<strong>${sudac}</strong>`,
-      odgovori: odgovori.map(String),
-      tocan: String(ukupno)
-    });
-  });
-
-  // TIP 3
-  ['zuti', 'crveni', 'penal'].forEach(tip => {
-    const nazivTipa = tip === 'zuti' ? 'žutih kartona' : tip === 'crveni' ? 'crvenih kartona' : 'penala';
-    const nazivIkone = tip === 'zuti' ? '🟨' : tip === 'crveni' ? '🟥' : '⚽';
-    const sortirano = Object.entries(poKlubu).sort((a, b) => b[1][tip] - a[1][tip]);
-    const tocan = sortirano[0][0];
-    const ostali = sviKlubovi.filter(k => k !== tocan);
-    const lazni = igraNasumicnoOdaberi(ostali, 3);
-    const odgovori = igraNasumicnoOdaberi([tocan, ...lazni], 4);
-    svaPitanja.push({
-      tip: 'klub',
-      pitanje: `Koji klub je dobio najviše ${nazivTipa} ${nazivIkone}?`,
-      kontekst: `<strong>Sve sezone ukupno</strong>`,
-      odgovori,
-      tocan
-    });
-  });
-
-  // TIP 4
-  igraNasumicnoOdaberi(sviSuci, 4).forEach(sudac => {
-    const ukupno = poSudcu[sudac].utakmica;
-    const odgovori = igraGenerirajBrojOpcije(ukupno);
-    svaPitanja.push({
-      tip: 'broj',
-      pitanje: 'Koliko je utakmica sudio ovaj sudac?',
-      kontekst: `<strong>${sudac}</strong>`,
-      odgovori: odgovori.map(String),
-      tocan: String(ukupno)
-    });
-  });
-
-  // TIP 5
-  const suciObeSezone = sviSuci.filter(s => {
-    const uAkt = validne.filter(u => u._sezona === 'AKTIVNA' && String(u['Glavni sudac']).trim() === s).length;
-    const uPro = validne.filter(u => u._sezona === '2025-26' && String(u['Glavni sudac']).trim() === s).length;
-    return uAkt > 0 && uPro > 0;
-  });
-  igraNasumicnoOdaberi(suciObeSezone, 3).forEach(sudac => {
-    const uAkt = validne.filter(u => u._sezona === 'AKTIVNA' && String(u['Glavni sudac']).trim() === sudac).length;
-    const uPro = validne.filter(u => u._sezona === '2025-26' && String(u['Glavni sudac']).trim() === sudac).length;
-    if (uAkt === uPro) return;
-    const tocan = uAkt > uPro ? '2026/27' : '2025/26';
-    const odgovori = ['2026/27', '2025/26', 'Jednako', 'Sudac nije sudio u obje'];
-    svaPitanja.push({
-      tip: 'sezona',
-      pitanje: 'U kojoj sezoni je sudac sudio VIŠE utakmica?',
-      kontekst: `<strong>${sudac}</strong>`,
-      odgovori: igraNasumicnoOdaberi(odgovori, 4),
-      tocan
-    });
-  });
-
-  // TIP 6
-  const sortPenali = Object.entries(poSudcu).sort((a, b) => b[1].penal - a[1].penal);
-  const tocanPenali = sortPenali[0][0];
-  const ostaliPenali = sviSuci.filter(s => s !== tocanPenali);
-  const lazniPenali = igraNasumicnoOdaberi(ostaliPenali, 3);
-  svaPitanja.push({
-    tip: 'sudac',
-    pitanje: 'Koji sudac je dosudio NAJVIŠE penala?',
-    kontekst: '<strong>Sve sezone ukupno</strong>',
-    odgovori: igraNasumicnoOdaberi([tocanPenali, ...lazniPenali], 4),
-    tocan: tocanPenali
-  });
-
-  // TIP 7
-  igraNasumicnoOdaberi(sviKlubovi, 4).forEach(klub => {
-    const ukupno = poKlubu[klub].crveni;
-    const odgovori = igraGenerirajBrojOpcije(ukupno);
-    svaPitanja.push({
-      tip: 'klub',
-      pitanje: 'Koliko crvenih kartona 🟥 je dobio ovaj klub?',
-      kontekst: `<strong>${klub}</strong>`,
-      odgovori: odgovori.map(String),
-      tocan: String(ukupno)
-    });
-  });
-
-  for (let i = svaPitanja.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [svaPitanja[i], svaPitanja[j]] = [svaPitanja[j], svaPitanja[i]];
-  }
-
-  return svaPitanja.slice(0, IGRA_BROJ_PITANJA);
-}
-
-function igraPrikaziPitanje() {
-  const p = igraState.pitanja[igraState.trenutno];
-  if (!p) { igraZavrsi(true); return; }
-
-  igraState.odgovoreno = false;
-
-  document.getElementById('igraPitanjeBr').textContent = igraState.trenutno + 1;
-
-  const progress = ((igraState.trenutno) / IGRA_BROJ_PITANJA) * 100;
-  document.getElementById('igraProgressFill').style.width = progress + '%';
-
-  const jokerBtn = document.getElementById('jokerVar');
-  if (jokerBtn) {
-    jokerBtn.innerHTML = `<i class="fas fa-video" aria-hidden="true"></i> VAR INTERVENCIJA (${igraState.jokeriPreostalo})`;
-    jokerBtn.disabled = igraState.jokeriPreostalo === 0;
-  }
-
-  document.getElementById('igraPitanje').innerHTML = `
-    <div class="igra-pitanje-tip">
-      ${p.tip === 'sudac' ? '⚖️ Pogodi suca' : p.tip === 'broj' ? '🔢 Pogodi broj' : p.tip === 'klub' ? '🛡️ Pogodi klub' : '📅 Pogodi sezonu'}
-    </div>
-    <div class="igra-pitanje-tekst">${p.pitanje}</div>
-    <div class="igra-pitanje-kontekst">${p.kontekst}</div>
-  `;
-
-  const odgovoriEl = document.getElementById('igraOdgovori');
-  odgovoriEl.innerHTML = '';
-  const slova = ['A', 'B', 'C', 'D'];
-  p.odgovori.forEach((odg, i) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'igra-odgovor';
-    btn.dataset.odgovor = odg;
-    btn.innerHTML = `
-      <span class="igra-odgovor-slovo">${slova[i]}</span>
-      <span>${odg}</span>
-    `;
-    btn.addEventListener('click', () => igraOdaberiOdgovor(odg, btn));
-    odgovoriEl.appendChild(btn);
-  });
-
-  document.getElementById('igraFeedback').style.display = 'none';
-  document.getElementById('igraPublika').style.display = 'none';
-}
-
-function igraOdaberiOdgovor(odgovor, btn) {
-  if (igraState.odgovoreno) return;
-  igraState.odgovoreno = true;
-
-  const p = igraState.pitanja[igraState.trenutno];
-  const jeTocan = odgovor === p.tocan;
-
-  document.querySelectorAll('.igra-odgovor').forEach(b => {
-    b.disabled = true;
-    if (b.dataset.odgovor === p.tocan) b.classList.add('tocan');
-  });
-  if (!jeTocan) btn.classList.add('netocan');
-
-  const feedback = document.getElementById('igraFeedback');
-  feedback.style.display = 'block';
-
-  if (jeTocan) {
-    feedback.className = 'igra-feedback tocan';
-    feedback.innerHTML = `<i class="fas fa-check-circle"></i> Točno!`;
-    setTimeout(() => {
-      igraState.trenutno++;
-      if (igraState.trenutno >= IGRA_BROJ_PITANJA) {
-        igraZavrsi(true);
-      } else {
-        igraPrikaziPitanje();
-      }
-    }, 1200);
-  } else {
-    feedback.className = 'igra-feedback netocan';
-    feedback.innerHTML = `<i class="fas fa-times-circle"></i> Netočno! Igra je gotova. Točan odgovor: <strong>${p.tocan}</strong>`;
-    setTimeout(() => {
-      igraZavrsi(false);
-    }, 2200);
-  }
-}
-
-function igraJokerVAR() {
-  if (igraState.jokeriPreostalo <= 0 || igraState.odgovoreno) return;
-
-  const p = igraState.pitanja[igraState.trenutno];
-  const slova = ['A', 'B', 'C', 'D'];
-
-  const tocanPosto = 45 + Math.floor(Math.random() * 21);
-  const ostalo = 100 - tocanPosto;
-  const netocniArr = p.odgovori.filter(o => o !== p.tocan);
-  const r1 = Math.floor(Math.random() * (ostalo - 1));
-  const r2 = Math.floor(Math.random() * (ostalo - r1 - 1));
-  const r3 = ostalo - r1 - r2;
-  const glasovi = {};
-  glasovi[p.tocan] = tocanPosto;
-  glasovi[netocniArr[0]] = r1;
-  glasovi[netocniArr[1]] = r2;
-  glasovi[netocniArr[2]] = r3;
-
-  const el = document.getElementById('igraPublika');
-  el.style.display = 'block';
-  el.innerHTML = `
-    <div class="igra-publika-naslov"><i class="fas fa-video"></i> VAR INTERVENCIJA — Pomoć publike</div>
-    <div class="igra-publika-bar">
-      ${p.odgovori.map((o, i) => `
-        <div class="igra-publika-red">
-          <span class="slovo">${slova[i]}</span>
-          <div class="bar"><div class="bar-fill" data-posto="${glasovi[o]}"></div></div>
-          <span class="posto">${glasovi[o]}%</span>
-        </div>
-      `).join('')}
-    </div>
-  `;
-  setTimeout(() => {
-    el.querySelectorAll('.bar-fill').forEach(b => {
-      b.style.width = b.dataset.posto + '%';
-    });
-  }, 50);
-
-  igraState.jokeriPreostalo--;
-  const jokerBtn = document.getElementById('jokerVar');
-  if (jokerBtn) {
-    jokerBtn.innerHTML = `<i class="fas fa-video" aria-hidden="true"></i> VAR INTERVENCIJA (${igraState.jokeriPreostalo})`;
-    jokerBtn.disabled = igraState.jokeriPreostalo === 0;
-  }
-
-  prikaziToast(`VAR intervencija — Pomoć publike (preostalo: ${igraState.jokeriPreostalo})`);
-}
-
-function igraPokreni() {
-  igraState = {
-    pitanja: igraGenerirajPitanja(),
-    trenutno: 0,
-    jokeriPreostalo: 3,
-    odgovoreno: false
-  };
-
-  if (igraState.pitanja.length === 0) {
-    alert('Nema dovoljno podataka za igru. Pokušaj kasnije.');
-    return;
-  }
-
-  document.getElementById('igraStart').style.display = 'none';
-  document.getElementById('igraKraj').style.display = 'none';
-  document.getElementById('igraKviz').style.display = 'block';
-  document.getElementById('igraPublika').style.display = 'none';
-
-  const jokerBtn = document.getElementById('jokerVar');
-  if (jokerBtn) {
-    jokerBtn.innerHTML = `<i class="fas fa-video" aria-hidden="true"></i> VAR INTERVENCIJA (3)`;
-    jokerBtn.disabled = false;
-  }
-
-  igraPrikaziPitanje();
-}
-
-function igraZavrsi(pobjeda) {
-  document.getElementById('igraKviz').style.display = 'none';
-  document.getElementById('igraKraj').style.display = 'block';
-
-  const brojTocnih = igraState.trenutno;
-  const noviRekord = igraSpremiRekord(brojTocnih);
-  igraPrikaziRekord();
-
-  const iconEl = document.getElementById('igraKrajIcon');
-  const naslovEl = document.getElementById('igraKrajNaslov');
-  const porukaEl = document.getElementById('igraKrajPoruka');
-
-  if (pobjeda && brojTocnih >= IGRA_BROJ_PITANJA) {
-    iconEl.className = 'igra-kraj-icon savrseno';
-    iconEl.innerHTML = '<i class="fas fa-trophy"></i>';
-    naslovEl.textContent = 'Savršeno!';
-    porukaEl.textContent = `Pogodio si svih ${IGRA_BROJ_PITANJA} pitanja! Svaka čast.`;
-  } else if (brojTocnih > 0) {
-    iconEl.className = 'igra-kraj-icon';
-    iconEl.innerHTML = '<i class="fas fa-medal"></i>';
-    naslovEl.textContent = 'Game over';
-    porukaEl.textContent = `Pogodio si ${brojTocnih} od ${IGRA_BROJ_PITANJA} pitanja.`;
-  } else {
-    iconEl.className = 'igra-kraj-icon neuspjeh';
-    iconEl.innerHTML = '<i class="fas fa-times-circle"></i>';
-    naslovEl.textContent = 'Game over';
-    porukaEl.textContent = 'Prvo pitanje te je zaustavilo. Pokušaj ponovo!';
-  }
-
-  if (noviRekord && brojTocnih > 0) {
-    porukaEl.textContent += ' 🎉 Novi rekord!';
-  }
-
-  document.getElementById('igraKrajBodovi').innerHTML = `
-    <div class="broj">${brojTocnih} / ${IGRA_BROJ_PITANJA}</div>
-    <div class="label">točnih odgovora</div>
-  `;
-}
-
-async function igraPodijeli() {
-  const brojTocnih = igraState.trenutno;
-  const tekst = `Pogodio sam ${brojTocnih}/${IGRA_BROJ_PITANJA} pitanja u kvizu "Pošteno suđenje"! Možeš li ti bolje?`;
-  const url = window.location.href.split('?')[0].split('#')[0];
-
-  if (navigator.share && /Android|iPhone|iPad/i.test(navigator.userAgent)) {
-    try {
-      await navigator.share({ title: 'Kviz: Pošteno suđenje', text: tekst, url });
-      return;
-    } catch (e) {
-      if (e.name === 'AbortError') return;
-    }
-  }
-
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(`${tekst}\n${url}`);
-    } else {
-      const ta = document.createElement('textarea');
-      ta.value = `${tekst}\n${url}`;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-    prikaziToast('Rezultat kopiran!');
-  } catch (e) {
-    prikaziToast('Kopiranje nije uspjelo', 'error');
-  }
-}
-
-function igraInicijaliziraj() {
-  const startBtn = document.getElementById('igraStartBtn');
-  const ponoviBtn = document.getElementById('igraPonoviBtn');
-  const podijeliBtn = document.getElementById('igraPodijeliBtn');
-  const jokerBtn = document.getElementById('jokerVar');
-
-  if (startBtn) startBtn.addEventListener('click', igraPokreni);
-  if (ponoviBtn) ponoviBtn.addEventListener('click', igraPokreni);
-  if (podijeliBtn) podijeliBtn.addEventListener('click', igraPodijeli);
-  if (jokerBtn) jokerBtn.addEventListener('click', igraJokerVAR);
-
-  igraPrikaziRekord();
-}
-
-// ============================================================
 // INIT
 // ============================================================
-document.addEventListener("DOMContentLoaded", () => {
-  const themeBtn = document.getElementById("themeToggle");
-  if (themeBtn) themeBtn.addEventListener("click", toggleTheme);
-
-  const modalCopyBtn = document.getElementById("modalCopyBtn");
-  if (modalCopyBtn) modalCopyBtn.addEventListener("click", kopirajLink);
-  const modalShareBtn = document.getElementById("modalShareBtn");
-  if (modalShareBtn) modalShareBtn.addEventListener("click", () => {
-    if (trenutniModal) podijeli(trenutniModal.tip, trenutniModal.ime);
-  });
-  const modalCsvBtn = document.getElementById("modalCsvBtn");
-  if (modalCsvBtn) modalCsvBtn.addEventListener("click", preuzmiCSV);
-  const modalOverlay = document.getElementById("modalOverlay");
-  if (modalOverlay) {
-    modalOverlay.addEventListener("click", e => {
-      if (e.target.id === "modalOverlay") closeModal();
-    });
-  }
-  document.addEventListener("keydown", e => {
-    if (e.key === "Escape") {
-      if (trenutniModal) closeModal();
-    }
-  });
-  const modalClose = document.getElementById("modalClose");
-  if (modalClose) modalClose.addEventListener("click", closeModal);
-
-  const mq = window.matchMedia('(prefers-color-scheme: light)');
-  const mqHandler = e => {
-    if (!localStorage.getItem(THEME_KEY)) {
-      document.documentElement.setAttribute('data-theme', e.matches ? 'light' : 'dark');
-      if (UTakmiceKompletne.length > 0) nacrtajZutiChart();
-    }
-  };
-  if (mq.addEventListener) mq.addEventListener('change', mqHandler);
-  else if (mq.addListener) mq.addListener(mqHandler);
-
-  const params = new URLSearchParams(window.location.search);
-  const sezonaIzURL = params.get('season');
-  if (sezonaIzURL && SEZONE.find(s => s.id === sezonaIzURL)) {
-    TRENUTNA_SEZONA = sezonaIzURL;
-  }
-
-  const seasonPicker = document.getElementById("seasonPicker");
-  function osvjeziSeasonPicker() {
-    if (!seasonPicker) return;
-    seasonPicker.querySelectorAll(".menu-item").forEach(btn => {
-      const aktivan = btn.dataset.season === TRENUTNA_SEZONA;
-      btn.classList.toggle("active", aktivan);
-      btn.setAttribute("aria-pressed", aktivan ? "true" : "false");
-    });
-  }
-  if (seasonPicker) {
-    seasonPicker.addEventListener("click", e => {
-      const btn = e.target.closest(".menu-item");
-      if (!btn || !btn.dataset.season) return;
-      const nova = btn.dataset.season;
-      if (nova === TRENUTNA_SEZONA) return;
-      osvjeziSeasonPicker();
-      promijeniSezonu(nova);
-    });
-    osvjeziSeasonPicker();
-  }
-
-  const selSudac = document.getElementById("sudacSezonaSelect");
-  const selKlub = document.getElementById("klubSezonaSelect");
-  if (selSudac) {
-    selSudac.value = TRENUTNA_SEZONA;
-    selSudac.addEventListener("change", () => {
-      const ime = document.getElementById("sudacInput").value.trim();
-      if (ime) prikaziSuca(ime);
-    });
-  }
-  if (selKlub) {
-    selKlub.value = TRENUTNA_SEZONA;
-    selKlub.addEventListener("change", () => {
-      const ime = document.getElementById("klubInput").value.trim();
-      if (ime) prikaziKlub(ime);
-    });
-  }
-
-  if (document.getElementById("igraStart")) {
-    igraInicijaliziraj();
-  }
-
+document.addEventListener('DOMContentLoaded', () => {
   ucitajPodatke(TRENUTNA_SEZONA);
 });
